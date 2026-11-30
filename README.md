@@ -52,7 +52,13 @@ sector's ETF trend line and latest-day breadth for every group.
 relative strength: each stock's 1- and 3-month performance as a percentile of
 the tracked universe, averaged. The top 10 groups with at least 5 rated
 stocks are shown, each with its leader and closest competitors, their RS,
-distance from the 52-week high, Stage 2 status and breakout setup. A ticker
+distance from the 52-week high, Stage 2 status and breakout setup. A leader
+must be in a Stage 2 uptrend, within 25% of its 52-week high and have a
+12-month RS Rating of 80+, and is the strongest of those. Stocks are ordered
+by strength: their 1-, 3- and 6-month RS and 12-month RS Rating weighted
+10/40/30/20, so the latest quarter counts most and one weak month doesn't bury
+a long-term leader. A group with no qualifying
+stock shows "No clear leader". A ticker
 can be given a custom group (e.g. Cybersecurity) on the Tickers page, ranked
 in place of Yahoo's industry, which lumps groups like security software in
 with the rest of software.

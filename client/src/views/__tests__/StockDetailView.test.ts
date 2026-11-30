@@ -43,7 +43,16 @@ function makeStockDetail(overrides: Partial<StockDetail> = {}): StockDetail {
       rsLineNewHigh: true,
     },
     pattern: { trendTemplate: true, base: null },
-    stage: { stage: 2, label: "Advancing", weeks: 14, ma30: 170, maSlopePct: 3.2, pctFromMa: 12.06 },
+    stage: {
+      stage: 2,
+      label: "Advancing",
+      weeks: 14,
+      ma30: 170,
+      maSlopePct: 3.2,
+      pctFromMa: 12.06,
+      stage3Forming: false,
+      weeksSinceHigh: 1,
+    },
     overheadSupply: null,
     financials: {
       grossMargin: 0.4235,
@@ -204,6 +213,19 @@ describe("StockDetailView financial cards", () => {
     expect(badge.attributes("title")).toContain("12.1% above the 30-week average, which is up 3.2% over 5 weeks");
   });
 
+  it("flags a Stage 2 stock that looks to be topping as Stage 3 forming", async () => {
+    const detail = makeStockDetail();
+    fetchStockDetail.mockResolvedValue(
+      makeStockDetail({ stage: { ...detail.stage!, stage3Forming: true, weeksSinceHigh: 8 } })
+    );
+    const wrapper = await mountView();
+    const badge = wrapper.find('[data-testid="stage-badge"]');
+    expect(badge.text()).toBe("Stage 2 · Stage 3 forming");
+    expect(badge.classes()).toContain("stage-forming");
+    expect(badge.classes()).not.toContain("stage-2");
+    expect(badge.attributes("title")).toContain("no new high for 8 weeks");
+  });
+
   describe("pattern badges", () => {
     const base = {
       pattern: null,
@@ -220,7 +242,16 @@ describe("StockDetailView financial cards", () => {
       isFinalForming: false,
       isVolumeDryingUp: false,
     };
-    const stage3 = { stage: 3 as const, label: "Topping" as const, weeks: 2, ma30: 170, maSlopePct: 0, pctFromMa: 1 };
+    const stage3 = {
+      stage: 3 as const,
+      label: "Topping" as const,
+      weeks: 2,
+      ma30: 170,
+      maSlopePct: 0,
+      pctFromMa: 1,
+      stage3Forming: false,
+      weeksSinceHigh: 10,
+    };
     const badges = (w: VueWrapper) => w.findComponent(PatternBadges);
 
     it("shows above the chart for a stock in Stage 2, even without a pattern", async () => {

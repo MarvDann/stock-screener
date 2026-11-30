@@ -24,6 +24,11 @@ describe("weinsteinStage", () => {
     expect(weinsteinStage(dailyFromWeeklyCloses(range(35, (i) => 100 + i)))).not.toBeNull();
   });
 
+  it("returns null rather than failing for a recent listing with under 30 weeks of history", () => {
+    expect(weinsteinStage(dailyFromWeeklyCloses(range(20, (i) => 100 + i)))).toBeNull();
+    expect(weinsteinStage([])).toBeNull();
+  });
+
   it("calls a steady advance stage 2", () => {
     const result = weinsteinStage(dailyFromWeeklyCloses(range(60, (i) => 100 + i * 2)))!;
     expect(result.stage).toBe(2);
@@ -31,6 +36,28 @@ describe("weinsteinStage", () => {
     expect(result.weeks).toBe(26);
     expect(result.pctFromMa).toBeGreaterThan(0);
     expect(result.maSlopePct).toBeGreaterThan(1);
+  });
+
+  it("flags stage 3 forming after weeks without a new high, a lower high and a dip below the 50-day", () => {
+    // A long advance to 220, then a pullback, a weaker rally to 214, and a slide below the 50-day.
+    const closes = [...range(60, (i) => 100 + i * 2), 205, 200, 208, 214, 206, 200, 198, 196];
+    const result = weinsteinStage(dailyFromWeeklyCloses(closes))!;
+    expect(result.stage).toBe(2);
+    expect(result.weeksSinceHigh).toBe(8);
+    expect(result.stage3Forming).toBe(true);
+  });
+
+  it("doesn't flag stage 3 forming without a lower high", () => {
+    // Weeks off the high and below the 50-day, but the latest rally is the strongest since the peak.
+    const closes = [...range(60, (i) => 100 + i * 2), 200, 196, 192, 190, 210, 204, 200, 196];
+    const result = weinsteinStage(dailyFromWeeklyCloses(closes))!;
+    expect(result.stage).toBe(2);
+    expect(result.stage3Forming).toBe(false);
+  });
+
+  it("doesn't flag a stock still making new highs", () => {
+    const result = weinsteinStage(dailyFromWeeklyCloses(range(60, (i) => 100 + i * 2)))!;
+    expect(result).toMatchObject({ stage: 2, weeksSinceHigh: 0, stage3Forming: false });
   });
 
   it("calls a steady decline stage 4", () => {

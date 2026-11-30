@@ -1,6 +1,6 @@
 import { DailyBar } from "../types";
 import { resampleBars } from "./resample";
-import { lowestLow, sma } from "./movingAverage";
+import { highestHigh, lowestLow, sma } from "./movingAverage";
 
 /**
  * Stan Weinstein's four stages, read off the weekly chart against the
@@ -23,6 +23,13 @@ export interface WeinsteinStage {
   maSlopePct: number;
   /** % the latest weekly close sits above (or below) the 30-week SMA. */
   pctFromMa: number;
+  /**
+   * A stage 2 stock showing the early signs of a top before its slow 30-week
+   * average flattens (see `stage3Forming`). Always false outside stage 2.
+   */
+  stage3Forming: boolean;
+  /** Weeks since the highest weekly high of the last year (0 = this week). */
+  weeksSinceHigh: number;
 }
 
 const MA_WEEKS = 30;
@@ -36,6 +43,11 @@ const LONG_MA_LOOKBACK_DAYS = 42;
 /** Stage 2 also needs the close at least this % above the 52-week low. */
 const MIN_ABOVE_YEAR_LOW_PCT = 30;
 const YEAR_DAYS = 252;
+const YEAR_WEEKS = 52;
+/** "Stage 3 forming" needs at least this many weeks without a new high. */
+const FORMING_MIN_WEEKS_SINCE_HIGH = 6;
+/** The latest rally: the high of the last this-many weeks, compared with the earlier rally after the peak. */
+const FORMING_RECENT_WEEKS = 4;
 
 const LABELS: Record<WeinsteinStageNumber, WeinsteinStage["label"]> = {
   1: "Basing",
@@ -113,18 +125,48 @@ function longTermChecksByWeek(daily: DailyBar[], weekly: DailyBar[]): boolean[] 
 }
 
 /**
+ * Whether a stage 2 stock looks to be topping out, weeks before the 30-week
+ * average flattens enough to call it stage 3:
+ *  - no new high for at least FORMING_MIN_WEEKS_SINCE_HIGH weeks;
+ *  - a lower high — the last few weeks' rally fell short of the one before it,
+ *    which itself fell short of the peak;
+ *  - the close is below the 50-day SMA.
+ */
+function stage3Forming(daily: DailyBar[], weekly: DailyBar[], weeksSinceHigh: number): boolean {
+  if (weeksSinceHigh < FORMING_MIN_WEEKS_SINCE_HIGH) return false;
+  const last = weekly.length - 1;
+  const recentHigh = highestHigh(weekly, FORMING_RECENT_WEEKS, last);
+  // The weeks between the peak and the latest rally.
+  const earlierHigh = highestHigh(weekly, weeksSinceHigh - FORMING_RECENT_WEEKS, last - FORMING_RECENT_WEEKS);
+  const end = daily.length - 1;
+  const sma50 = sma(daily, 50, end);
+  return recentHigh < earlierHigh && !isNaN(sma50) && daily[end].close < sma50;
+}
+
+/** Weeks since the highest weekly high of the last year, ties going to the most recent. */
+function weeksSinceYearHigh(weekly: DailyBar[]): number {
+  const last = weekly.length - 1;
+  let peak = last;
+  for (let i = last; i >= Math.max(0, last - YEAR_WEEKS + 1); i--) if (weekly[i].high > weekly[peak].high) peak = i;
+  return last - peak;
+}
+
+/**
  * The stock's current Weinstein stage from its daily bars (oldest first),
  * or null with under ~35 weeks of history. The latest week counts as it
  * stands so far.
  */
 export function weinsteinStage(dailyBars: DailyBar[]): WeinsteinStage | null {
   const weekly = resampleBars(dailyBars, "weekly");
+  // Too short for a 30-week average and its slope (and weeklyStages would read past the end).
+  if (weekly.length < MA_WEEKS + SLOPE_WEEKS) return null;
   const stages = weeklyStages(weekly, longTermChecksByWeek(dailyBars, weekly));
   const latest = stages.at(-1);
   if (!latest) return null;
   let weeks = 0;
   for (let i = stages.length - 1; i >= 0 && stages[i].stage === latest.stage; i--) weeks++;
   const close = weekly[weekly.length - 1].close;
+  const weeksSinceHigh = weeksSinceYearHigh(weekly);
   return {
     stage: latest.stage,
     label: LABELS[latest.stage],
@@ -132,5 +174,7 @@ export function weinsteinStage(dailyBars: DailyBar[]): WeinsteinStage | null {
     ma30: latest.ma,
     maSlopePct: latest.slopePct,
     pctFromMa: (close / latest.ma - 1) * 100,
+    stage3Forming: latest.stage === 2 && stage3Forming(dailyBars, weekly, weeksSinceHigh),
+    weeksSinceHigh,
   };
 }

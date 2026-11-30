@@ -19,6 +19,9 @@ function makeMember(overrides: Partial<IndustryGroupMember> = {}): IndustryGroup
     currency: "USD",
     rs1m: 92,
     rs3m: 97,
+    rs6m: 95,
+    rsRating: 96,
+    strength: 95.8,
     perf1m: 4.2,
     perf3m: 18.6,
     pctFromHigh: -2.3,
@@ -43,6 +46,7 @@ function makeGroup(overrides: Partial<IndustryGroup> = {}): IndustryGroup {
     perf3m: -1.5,
     aboveSma50: 9,
     stage2: 6,
+    leader: "NVDA",
     members: [makeMember()],
     ...overrides,
   };
@@ -85,10 +89,10 @@ describe("IndustryGroupsView", () => {
 
     const stats = groups[0].findAll(".group-stats dd").map((d) => d.text());
     expect(stats).toEqual(["84", "80", "89", "+3.1%", "-1.5%", "75%", "6/12"]);
-    expect(wrapper.find(".intro").text()).toContain("top 2 of 40");
+    expect(wrapper.find(".intro").text()).toContain("Top 2 of 40");
   });
 
-  it("marks the first stock as the group leader and links each stock to its chart", async () => {
+  it("marks the group leader and links each stock to its chart", async () => {
     const wrapper = await mountView(
       makeResponse({
         groups: [makeGroup({ members: [makeMember(), makeMember({ symbol: "AMD", name: "AMD", rs1m: 85, rs3m: 88 })] })],
@@ -100,6 +104,48 @@ describe("IndustryGroupsView", () => {
     expect(rows[0].find(".leader-tag").exists()).toBe(true);
     expect(rows[1].find(".leader-tag").exists()).toBe(false);
     expect(rows[1].find("a").attributes("href")).toBe("/stock/AMD");
+    expect(wrapper.find(".no-leader").exists()).toBe(false);
+    expect(rows[0].findAll("td")[2].text()).toBe("96");
+  });
+
+  it("shows the first 6 stocks of a long group until Show all is clicked", async () => {
+    const members = Array.from({ length: 9 }, (_, i) => makeMember({ symbol: `S${i}` }));
+    const wrapper = await mountView(makeResponse({ groups: [makeGroup({ leader: "S0", members })] }));
+
+    expect(wrapper.findAll("tbody tr")).toHaveLength(6);
+    const toggle = wrapper.find(".toggle-all");
+    expect(toggle.text()).toBe("Show all 9 stocks");
+
+    await toggle.trigger("click");
+    expect(wrapper.findAll("tbody tr")).toHaveLength(9);
+    expect(toggle.text()).toBe("Show fewer");
+    expect(toggle.attributes("aria-expanded")).toBe("true");
+
+    await toggle.trigger("click");
+    expect(wrapper.findAll("tbody tr")).toHaveLength(6);
+  });
+
+  it("has no Show all button when every stock already fits", async () => {
+    const wrapper = await mountView(makeResponse());
+
+    expect(wrapper.find(".toggle-all").exists()).toBe(false);
+  });
+
+  it("keeps the ranking rules folded away until asked for", async () => {
+    const wrapper = await mountView(makeResponse());
+
+    expect(wrapper.find(".how").exists()).toBe(false);
+    await wrapper.find(".how-toggle").trigger("click");
+    expect(wrapper.find(".how").text()).toContain("The leader is the strongest stock in a Stage 2 uptrend");
+    expect(wrapper.find(".how-toggle").attributes("aria-expanded")).toBe("true");
+  });
+
+  it("says when a group has no clear leader", async () => {
+    const wrapper = await mountView(makeResponse({ groups: [makeGroup({ leader: null })] }));
+
+    expect(wrapper.find(".no-leader").text()).toContain("No clear leader");
+    expect(wrapper.find(".leader-tag").exists()).toBe(false);
+    expect(wrapper.find("tbody tr").classes()).not.toContain("leader");
   });
 
   it("shows trend and setup tags, and dashes for missing data", async () => {
@@ -109,7 +155,7 @@ describe("IndustryGroupsView", () => {
           makeGroup({
             members: [
               makeMember({ setup: "triggered" }),
-              makeMember({ symbol: "NEW", stage2: false, aboveSma50: false, rs1m: null, rs3m: null, perf3m: null }),
+              makeMember({ symbol: "NEW", stage2: false, aboveSma50: false, rs1m: null, rs3m: null, rs6m: null, rsRating: null, strength: null, perf3m: null }),
             ],
           }),
         ],
@@ -120,8 +166,8 @@ describe("IndustryGroupsView", () => {
     expect(first.find(".tag.stage2").exists()).toBe(true);
     expect(first.find(".tag.triggered").text()).toBe("Triggered");
     expect(second.text()).toContain("Below 50-day");
-    expect(second.findAll(".rs").map((td) => td.text())).toEqual(["—", "—"]);
-    expect(second.findAll("td")[5].text()).toBe("—");
+    expect(second.findAll(".rs").map((td) => td.text())).toEqual(["—", "—", "—", "—", "—"]);
+    expect(second.findAll("td")[8].text()).toBe("—");
   });
 
   it("links each group to its stocks in Sector Drilldown", async () => {

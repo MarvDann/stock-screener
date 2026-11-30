@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted } from "vue";
+import { onMounted, reactive, ref } from "vue";
 import { fetchIndustryGroups } from "../api";
 import type { IndustryGroupsResponse } from "../types";
 import WarningsBanner from "../components/WarningsBanner.vue";
@@ -11,6 +11,24 @@ const { data, loading, error, load, updatedLabel } = useCachedResource<IndustryG
   "industry-groups",
   fetchIndustryGroups
 );
+
+/** Whether the ranking rules are shown under the one-line intro. */
+const showHow = ref(false);
+
+/** Stocks shown per group until it's expanded: the leader and its closest competitors. */
+const PREVIEW_MEMBERS = 6;
+
+/** Groups showing every stock, by industry name. */
+const expanded = reactive(new Set<string>());
+
+function toggleExpanded(industry: string) {
+  if (expanded.has(industry)) expanded.delete(industry);
+  else expanded.add(industry);
+}
+
+function visibleMembers<T>(industry: string, members: T[]): T[] {
+  return expanded.has(industry) ? members : members.slice(0, PREVIEW_MEMBERS);
+}
 
 function signedPct(value: number | null, digits = 1): string {
   if (value === null) return "—";
@@ -63,12 +81,22 @@ onMounted(() => load());
     <template v-if="data">
       <WarningsBanner :warnings="data.warnings" />
 
-      <p class="intro">
-        The top {{ data.groups.length }} of {{ data.rankedGroups }} industry groups, ranked by their stocks' short-term
-        relative strength — the average of each stock's 1-month and 3-month RS, its performance percentile across every
-        tracked ticker<template v-if="data.asOf">, as of {{ data.asOf }}</template>. The first stock in each group is the
-        leader; the rest are its closest competitors.
-      </p>
+      <div class="intro">
+        <p>
+          Top {{ data.groups.length }} of {{ data.rankedGroups }} groups by short-term relative strength<template
+            v-if="data.asOf"
+            >, as of {{ data.asOf }}</template
+          >.
+          <button type="button" class="how-toggle" :aria-expanded="showHow" @click="showHow = !showHow">
+            {{ showHow ? "Hide" : "How it works" }}
+          </button>
+        </p>
+        <ul v-if="showHow" class="how">
+          <li>Groups are ranked by their stocks' average 1- and 3-month RS: performance percentile across every tracked ticker.</li>
+          <li>Stocks are ordered by strength: their 1-, 3-, 6- and 12-month RS weighted 10/40/30/20, so the latest quarter counts most.</li>
+          <li>The leader is the strongest stock in a Stage 2 uptrend, within 25% of its 52-week high, with a 12-month RS of 80+.</li>
+        </ul>
+      </div>
 
       <p v-if="data.groups.length === 0" class="muted">
         No group has enough stocks with 3 months of history to rank yet.
@@ -90,6 +118,7 @@ onMounted(() => load());
             <span class="group-meta">
               <span v-if="g.custom" class="tag custom-tag" title="Your own group, set on the Tickers page">Custom</span>
               {{ g.sector || "Uncategorized" }} · {{ g.memberCount }} stocks
+              <span v-if="!g.leader" class="no-leader">· No clear leader</span>
             </span>
           </div>
           <dl class="group-stats">
@@ -130,8 +159,13 @@ onMounted(() => load());
               <tr>
                 <th>Stock</th>
                 <th class="num">Price</th>
+                <th class="num" title="1-, 3-, 6- and 12-month RS weighted 10/40/30/20 — what the list is ordered by">
+                  Strength
+                </th>
                 <th class="num">RS 1M</th>
                 <th class="num">RS 3M</th>
+                <th class="num">RS 6M</th>
+                <th class="num" title="12-month RS Rating, weighted to recent quarters">RS 12M</th>
                 <th class="num">1M</th>
                 <th class="num">3M</th>
                 <th class="num">Off high</th>
@@ -140,17 +174,24 @@ onMounted(() => load());
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(m, i) in g.members" :key="m.symbol" :class="{ leader: i === 0 }">
+              <tr
+                v-for="m in visibleMembers(g.industry, g.members)"
+                :key="m.symbol"
+                :class="{ leader: m.symbol === g.leader }"
+              >
                 <td>
                   <RouterLink :to="{ name: 'stock-detail', params: { symbol: m.symbol } }" class="stock-link">
                     <span class="symbol">{{ m.symbol }}</span>
                     <span class="name">{{ m.name }}</span>
                   </RouterLink>
-                  <span v-if="i === 0" class="tag leader-tag">Leader</span>
+                  <span v-if="m.symbol === g.leader" class="tag leader-tag">Leader</span>
                 </td>
                 <td class="num">{{ formatPrice(m.close, m.currency) }}</td>
+                <td class="num rs" :class="rsClass(m.strength)">{{ m.strength === null ? "—" : Math.round(m.strength) }}</td>
                 <td class="num rs" :class="rsClass(m.rs1m)">{{ m.rs1m ?? "—" }}</td>
                 <td class="num rs" :class="rsClass(m.rs3m)">{{ m.rs3m ?? "—" }}</td>
+                <td class="num rs" :class="rsClass(m.rs6m)">{{ m.rs6m ?? "—" }}</td>
+                <td class="num rs" :class="rsClass(m.rsRating)">{{ m.rsRating ?? "—" }}</td>
                 <td class="num" :class="trendClass(m.perf1m)">{{ signedPct(m.perf1m) }}</td>
                 <td class="num" :class="trendClass(m.perf3m)">{{ signedPct(m.perf3m) }}</td>
                 <td class="num">{{ signedPct(m.pctFromHigh) }}</td>
@@ -169,14 +210,25 @@ onMounted(() => load());
           </table>
         </div>
 
-        <!-- Sector Drilldown browses Yahoo's sub-sectors, which a custom group isn't one of. -->
-        <RouterLink
-          v-if="g.sector && !g.custom"
-          :to="{ name: 'sector-drilldown', query: { sector: g.sector, industry: g.industry } }"
-          class="all-link"
-        >
-          All {{ g.memberCount }} {{ g.industry }} charts →
-        </RouterLink>
+        <div class="group-foot">
+          <button
+            v-if="g.members.length > PREVIEW_MEMBERS"
+            type="button"
+            class="toggle-all"
+            :aria-expanded="expanded.has(g.industry)"
+            @click="toggleExpanded(g.industry)"
+          >
+            {{ expanded.has(g.industry) ? "Show fewer" : `Show all ${g.members.length} stocks` }}
+          </button>
+          <!-- Sector Drilldown browses Yahoo's sub-sectors, which a custom group isn't one of. -->
+          <RouterLink
+            v-if="g.sector && !g.custom"
+            :to="{ name: 'sector-drilldown', query: { sector: g.sector, industry: g.industry } }"
+            class="all-link"
+          >
+            All {{ g.memberCount }} {{ g.industry }} charts →
+          </RouterLink>
+        </div>
       </section>
     </template>
   </div>
@@ -193,10 +245,36 @@ onMounted(() => load());
   color: var(--text-secondary);
 }
 .intro {
-  margin: 0 0 18px;
+  margin: 0 0 14px;
   font-size: 13px;
   color: var(--text-secondary);
-  max-width: 70ch;
+}
+.intro p {
+  margin: 0;
+}
+.how-toggle,
+.toggle-all {
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+}
+.how-toggle {
+  margin-left: 6px;
+}
+.toggle-all {
+  font-size: 12px;
+}
+.how-toggle:hover,
+.toggle-all:hover {
+  text-decoration: underline;
+}
+.how {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  max-width: 80ch;
 }
 .muted {
   color: var(--text-secondary);
@@ -358,6 +436,9 @@ onMounted(() => load());
   margin-right: 4px;
   color: var(--accent);
 }
+.no-leader {
+  color: var(--text-muted);
+}
 .leader-tag {
   margin-left: 8px;
   color: var(--sector);
@@ -386,8 +467,13 @@ onMounted(() => load());
 .group-stats dd.flat {
   color: var(--text-secondary);
 }
+.group-foot {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
 .all-link {
-  align-self: flex-end;
+  margin-left: auto;
   font-size: 12px;
   color: var(--accent);
   text-decoration: none;

@@ -114,6 +114,10 @@ export interface WeinsteinStage {
   maSlopePct: number;
   /** % the latest weekly close sits above (or below) the 30-week SMA. */
   pctFromMa: number;
+  /** Stage 2, but showing early signs of a top: no new high for weeks, a lower high, and below the 50-day. */
+  stage3Forming: boolean;
+  /** Weeks since the highest weekly high of the last year (0 = this week). */
+  weeksSinceHigh: number;
 }
 
 /** A stock's VCP traits, whether or not it qualifies for the breakout screen. */
@@ -351,6 +355,12 @@ export interface IndustryGroupMember {
   rs1m: number | null;
   /** 3-month performance as a percentile (1–99) of the tracked universe's; null without the history. */
   rs3m: number | null;
+  /** 6-month performance as a percentile (1–99) of the tracked universe's; null without the history. */
+  rs6m: number | null;
+  /** 12-month RS Rating (1–99), as on the Breakout page; null without the history. */
+  rsRating: number | null;
+  /** Weighted blend of the RS readings (latest quarter counting most) that members are ordered by; null under 3 months. */
+  strength: number | null;
   /** % change over 1 and 3 months; null without enough history. */
   perf1m: number | null;
   perf3m: number | null;
@@ -380,7 +390,9 @@ export interface IndustryGroup {
   perf3m: number | null;
   aboveSma50: number;
   stage2: number;
-  /** Strongest first — the first is the group leader. */
+  /** The group leader's symbol, or null when no stock is strong enough to lead. */
+  leader: string | null;
+  /** Every member: the leader first (when there is one), then the rest strongest first. */
   members: IndustryGroupMember[];
 }
 

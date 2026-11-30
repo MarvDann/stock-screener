@@ -206,7 +206,14 @@ const stageTooltip = computed(() => {
   const weeks = `${s.weeks} week${s.weeks === 1 ? "" : "s"}`;
   const side = `${Math.abs(s.pctFromMa).toFixed(1)}% ${s.pctFromMa >= 0 ? "above" : "below"}`;
   const slope = `${s.maSlopePct >= 0 ? "up" : "down"} ${Math.abs(s.maSlopePct).toFixed(1)}%`;
-  return `Weinstein Stage ${s.stage} — ${STAGE_MEANINGS[s.stage]}\nIn this stage for ${weeks}. Price is ${side} the 30-week average, which is ${slope} over 5 weeks.`;
+  const summary = `Weinstein Stage ${s.stage} — ${STAGE_MEANINGS[s.stage]}\nIn this stage for ${weeks}. Price is ${side} the 30-week average, which is ${slope} over 5 weeks.`;
+  if (!s.stage3Forming) return summary;
+  return [
+    summary,
+    "",
+    `Stage 3 forming: no new high for ${s.weeksSinceHigh} weeks, the latest rally peaked lower than the one before, and price is below its 50-day average.`,
+    "The 30-week average reacts slowly, so it may not flatten into Stage 3 for weeks yet.",
+  ].join("\n");
 });
 
 /** Business summaries longer than this start collapsed. */
@@ -291,11 +298,11 @@ onMounted(() => {
         <span
           v-if="data?.stage"
           class="stage-badge"
-          :class="`stage-${data.stage.stage}`"
+          :class="data.stage.stage3Forming ? 'stage-forming' : `stage-${data.stage.stage}`"
           :title="stageTooltip"
           data-testid="stage-badge"
         >
-          Stage {{ data.stage.stage }} · {{ data.stage.label }}
+          Stage {{ data.stage.stage }} · {{ data.stage.stage3Forming ? "Stage 3 forming" : data.stage.label }}
         </span>
         <span v-if="data?.overheadSupply" class="supply-badge" :title="supplyTooltip" data-testid="supply-badge">
           Overhead supply
@@ -571,6 +578,11 @@ onMounted(() => {
   color: var(--positive);
   background: var(--positive-soft);
   border-color: transparent;
+}
+.stage-badge.stage-forming {
+  color: var(--warning-text);
+  background: var(--warning-bg);
+  border-color: var(--warning-border);
 }
 .stage-badge.stage-4 {
   color: var(--negative);

@@ -61,10 +61,68 @@ describe("rankIndustryGroups", () => {
 
     const [group] = rankIndustryGroups(histories, profiles, SMALL_GROUPS).groups;
 
+    expect(group.leader).toBe("TOP");
     expect(group.members.map((m) => m.symbol)).toEqual(["TOP", "MID", "LOW"]);
-    expect(group.members[0]).toMatchObject({ name: "Top Co", rs1m: 99, rs3m: 99, aboveSma50: true });
+    expect(group.members[0]).toMatchObject({ name: "Top Co", rs1m: 99, rs3m: 99, rs6m: 99, rsRating: 99, aboveSma50: true });
     expect(group.members[0].perf3m).toBeGreaterThan(group.members[1].perf3m!);
     expect(group.memberCount).toBe(3);
+  });
+
+  it("passes over a stock that is bouncing back from a fall, however strong short-term", () => {
+    // Fell hard for most of the year, then rallied: the best 1- and 3-month RS, but far below its high.
+    const bounce = trending("BOUNCE", -0.5, 0.8, 300, 70);
+    const histories = [bounce, trending("STEADY", 0.3), trending("SLOW", 0.1), trending("FLAT", 0.02), trending("DOWN", -0.1)];
+    const profiles = Object.fromEntries(histories.map((h) => [h.symbol, profile("Software")]));
+
+    const [group] = rankIndustryGroups(histories, profiles, SMALL_GROUPS).groups;
+
+    expect(group.leader).toBe("STEADY");
+    expect(group.members.map((m) => m.symbol)).toEqual(["STEADY", "BOUNCE", "SLOW", "FLAT", "DOWN"]);
+    const bounceRow = group.members.find((m) => m.symbol === "BOUNCE")!;
+    expect(bounceRow.rs3m).toBe(99);
+    expect(bounceRow.pctFromHigh).toBeLessThan(-25);
+    expect(group.members[0]).toMatchObject({ stage2: true, rs6m: expect.any(Number), rsRating: expect.any(Number) });
+  });
+
+  it("doesn't let one weak month bury a stock that has been strong for 3 to 12 months", () => {
+    // DIP climbed all year and slipped back over the last month; POP drifted all year, then spiked.
+    const dip = trending("DIP", 0.4, -0.1, 300, 15);
+    const pop = trending("POP", 0.05, 0.9, 300, 15);
+    const histories = [dip, pop, ...Array.from({ length: 10 }, (_, i) => trending(`W${i}`, 0.02 * i))];
+    const profiles = Object.fromEntries(histories.map((h) => [h.symbol, profile("Software")]));
+
+    const [group] = rankIndustryGroups(histories, profiles, SMALL_GROUPS).groups;
+    const dipRow = group.members.find((m) => m.symbol === "DIP")!;
+    const popRow = group.members.find((m) => m.symbol === "POP")!;
+
+    // On 1- and 3-month RS alone, POP would come first.
+    expect((popRow.rs1m! + popRow.rs3m!) / 2).toBeGreaterThan((dipRow.rs1m! + dipRow.rs3m!) / 2);
+    expect(dipRow.strength).toBeGreaterThan(popRow.strength!);
+    expect(group.members.indexOf(dipRow)).toBeLessThan(group.members.indexOf(popRow));
+    expect(group.leader).toBe("DIP");
+  });
+
+  it("scores strength from the RS readings, reweighting any a young stock lacks", () => {
+    const histories = [trending("OLD", 0.2), trending("YOUNG", 0.3, 0.3, 140), trending("FLAT", 0)];
+    const profiles = Object.fromEntries(histories.map((h) => [h.symbol, profile("Software")]));
+
+    const [group] = rankIndustryGroups(histories, profiles, SMALL_GROUPS).groups;
+    const old = group.members.find((m) => m.symbol === "OLD")!;
+    const young = group.members.find((m) => m.symbol === "YOUNG")!;
+
+    expect(old.strength).toBeCloseTo(0.1 * old.rs1m! + 0.4 * old.rs3m! + 0.3 * old.rs6m! + 0.2 * old.rsRating!);
+    expect(young.rsRating).toBeNull();
+    expect(young.strength).toBeCloseTo((0.1 * young.rs1m! + 0.4 * young.rs3m! + 0.3 * young.rs6m!) / 0.8);
+  });
+
+  it("names no leader when no stock is in a Stage 2 uptrend", () => {
+    const histories = [trending("A", -0.1), trending("B", -0.2), trending("C", -0.3)];
+    const profiles = Object.fromEntries(histories.map((h) => [h.symbol, profile("Airlines", "Industrials")]));
+
+    const [group] = rankIndustryGroups(histories, profiles, SMALL_GROUPS).groups;
+
+    expect(group.leader).toBeNull();
+    expect(group.members.map((m) => m.symbol)).toEqual(["A", "B", "C"]);
   });
 
   it("leaves out groups with fewer than 5 rated stocks, and stocks with no industry", () => {
@@ -121,7 +179,7 @@ describe("rankIndustryGroups", () => {
     ]);
   });
 
-  it("returns only the top groups and caps the members listed", () => {
+  it("returns only the top groups, each with all its members", () => {
     const histories: SymbolHistory[] = [];
     const profiles: Record<string, ReturnType<typeof profile>> = {};
     for (let g = 0; g < 4; g++) {
@@ -135,12 +193,11 @@ describe("rankIndustryGroups", () => {
     const { rankedGroups, groups } = rankIndustryGroups(histories, profiles, {
       topGroups: 2,
       minMembers: 3,
-      membersPerGroup: 2,
     });
 
     expect(rankedGroups).toBe(4);
     expect(groups.map((g) => g.industry)).toEqual(["Group 3", "Group 2"]);
-    expect(groups[0].members.map((m) => m.symbol)).toEqual(["G3M3", "G3M2"]);
+    expect(groups[0].members.map((m) => m.symbol)).toEqual(["G3M3", "G3M2", "G3M1", "G3M0"]);
     expect(groups[0].memberCount).toBe(4);
   });
 });
