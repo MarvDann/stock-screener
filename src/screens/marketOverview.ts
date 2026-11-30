@@ -10,7 +10,7 @@ export interface Mover {
 }
 
 export interface Breadth {
-  /** Stocks with a bar on the latest trading day (the ones counted below). */
+  /** Stocks that have traded recently (the ones counted below), each on its own latest day. */
   total: number;
   advancers: number;
   decliners: number;
@@ -43,9 +43,21 @@ interface DayChange {
 }
 
 /**
- * Each history's move on the latest trading day in the data. Only histories
- * whose last bar is on that day count, so a stock that hasn't traded
- * (halted, holiday on its exchange) doesn't skew "today".
+ * A stock whose last bar is more than this many days behind the newest bar in
+ * the data is treated as not trading (halted, delisted, failing to update).
+ * Four days covers a weekend plus a two-day exchange holiday (Easter,
+ * Christmas) on one exchange while another is open.
+ */
+export const MAX_STALE_DAYS = 4;
+
+const daysBetween = (fromKey: string, toKey: string) =>
+  Math.round((Date.parse(`${toKey}T00:00:00Z`) - Date.parse(`${fromKey}T00:00:00Z`)) / 864e5);
+
+/**
+ * Each history's move on its own latest trading day. Exchanges keep different
+ * hours, so when London is open and New York isn't yet, UK stocks show today's
+ * move and US stocks yesterday's. Stocks whose last bar is more than
+ * MAX_STALE_DAYS behind the newest day are left out so they don't skew "today".
  */
 function latestDayChanges(histories: SymbolHistory[]): { asOf: string | null; changes: DayChange[] } {
   const withBars = histories.filter((h) => h.bars.length >= 2);
@@ -57,7 +69,7 @@ function latestDayChanges(histories: SymbolHistory[]): { asOf: string | null; ch
   const changes: DayChange[] = [];
   for (const h of withBars) {
     const last = h.bars[h.bars.length - 1];
-    if (dayKey(last.date) !== asOf) continue;
+    if (asOf === null || daysBetween(dayKey(last.date), asOf) > MAX_STALE_DAYS) continue;
     const prev = h.bars[h.bars.length - 2];
     const sma50 = sma(h.bars, 50, h.bars.length - 1);
     const sma200 = sma(h.bars, 200, h.bars.length - 1);

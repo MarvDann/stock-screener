@@ -43,10 +43,29 @@ describe("computeMarketOverview", () => {
     expect(o.losers.map((m) => m.symbol)).toEqual(["C", "B"]);
   });
 
-  it("ignores stocks that didn't trade on the latest day", () => {
+  it("ignores stocks that haven't traded for more than a few days", () => {
     const o = computeMarketOverview([history("TODAY", 100, 101), history("STALE", 100, 150, "2026-09-20")]);
     expect(o.breadth.total).toBe(1);
     expect(o.gainers.map((m) => m.symbol)).toEqual(["TODAY"]);
+  });
+
+  it("counts stocks whose exchange hasn't opened yet on their previous session", () => {
+    // UK morning: London has today's bar, New York's latest is yesterday.
+    const o = computeMarketOverview([
+      history("VOD.L", 100, 102, "2026-09-25"),
+      history("AAPL", 100, 105, "2026-09-24"),
+      history("MSFT", 100, 97, "2026-09-24"),
+    ]);
+    expect(o.asOf).toBe("2026-09-25");
+    expect(o.breadth).toMatchObject({ total: 3, advancers: 2, decliners: 1 });
+    expect(o.gainers.map((m) => m.symbol)).toEqual(["AAPL", "VOD.L"]);
+    expect(o.losers.map((m) => m.symbol)).toEqual(["MSFT"]);
+  });
+
+  it("still counts a stock through a weekend plus a two-day exchange holiday", () => {
+    // Christmas Eve Thursday, London shut Friday and Monday, New York open Monday.
+    const o = computeMarketOverview([history("NY", 100, 101, "2026-12-28"), history("LDN", 100, 99, "2026-12-24")]);
+    expect(o.breadth.total).toBe(2);
   });
 
   it("counts stocks above their 50-day SMA only when there's enough history", () => {
