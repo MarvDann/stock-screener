@@ -114,6 +114,50 @@ export interface WeinsteinStage {
   maSlopePct: number;
   /** % the latest weekly close sits above (or below) the 30-week SMA. */
   pctFromMa: number;
+  /** Stage 2, but showing early signs of a top: no new high for weeks, a lower high, and below the 50-day. */
+  stage3Forming: boolean;
+  /** Weeks since the highest weekly high of the last year (0 = this week). */
+  weeksSinceHigh: number;
+}
+
+/** A stock's VCP traits, whether or not it qualifies for the breakout screen. */
+export interface PatternAnalysis {
+  /** Passes Minervini's Trend Template (Stage 2 uptrend). */
+  trendTemplate: boolean;
+  /** The base the stock is in (or just broke out of); null when it isn't in one, e.g. at new highs. */
+  base: {
+    /** Null when the base breaks one of the rules. */
+    pattern: BasePattern | null;
+    pivot: number;
+    /** % from the pivot; negative while below it. */
+    pctFromPivot: number;
+    /** More than 5% above the pivot — past the buy range. */
+    extended: boolean;
+    depthPct: number;
+    lengthWeeks: number;
+    priorAdvancePct: number;
+    hasPriorAdvance: boolean;
+    /** Depth of each contraction in %, oldest first. */
+    contractions: number[];
+    isContracting: boolean;
+    isFinalTight: boolean;
+    /** Final contraction shallow enough, but less than a week old. */
+    isFinalForming: boolean;
+    isVolumeDryingUp: boolean;
+  } | null;
+}
+
+/** Heavy overhead supply: a fall of more than 25% from the ~2-year high, with its low under a year old. */
+export interface OverheadSupply {
+  high: number;
+  /** ISO timestamp */
+  highDate: string;
+  low: number;
+  /** ISO timestamp */
+  lowDate: string;
+  fallPct: number;
+  /** % of the last ~2 years' volume that traded above today's close (at least 10). */
+  volumeAbovePct: number;
 }
 
 export interface StockDetail {
@@ -126,8 +170,12 @@ export interface StockDetail {
   sma150Series: number[];
   sma200Series: number[];
   details: BreakoutDetails | null;
+  /** VCP traits of the stock's base; null without any history. */
+  pattern: PatternAnalysis | null;
   /** Null without ~35 weeks of history. */
   stage: WeinsteinStage | null;
+  /** Null when there's no heavy overhead supply. */
+  overheadSupply: OverheadSupply | null;
   financials: StockFinancials | null;
   /** EPS per quarter, oldest first, for the trailing 4 quarters */
   epsHistory: number[];
@@ -307,6 +355,12 @@ export interface IndustryGroupMember {
   rs1m: number | null;
   /** 3-month performance as a percentile (1–99) of the tracked universe's; null without the history. */
   rs3m: number | null;
+  /** 6-month performance as a percentile (1–99) of the tracked universe's; null without the history. */
+  rs6m: number | null;
+  /** 12-month RS Rating (1–99), as on the Breakout page; null without the history. */
+  rsRating: number | null;
+  /** Weighted blend of the RS readings (latest quarter counting most) that members are ordered by; null under 3 months. */
+  strength: number | null;
   /** % change over 1 and 3 months; null without enough history. */
   perf1m: number | null;
   perf3m: number | null;
@@ -336,7 +390,9 @@ export interface IndustryGroup {
   perf3m: number | null;
   aboveSma50: number;
   stage2: number;
-  /** Strongest first — the first is the group leader. */
+  /** The group leader's symbol, or null when no stock is strong enough to lead. */
+  leader: string | null;
+  /** Every member: the leader first (when there is one), then the rest strongest first. */
   members: IndustryGroupMember[];
 }
 

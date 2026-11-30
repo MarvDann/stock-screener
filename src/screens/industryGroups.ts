@@ -10,21 +10,32 @@ const YEAR_BARS = 252;
 /** Trading-day lookbacks for 1- and 3-month performance. */
 const MONTH_BARS = 21;
 const QUARTER_BARS = 63;
+const HALF_YEAR_BARS = 126;
 
 export interface IndustryGroupsConfig {
   /** Groups returned, strongest first. Default 10. */
   topGroups: number;
   /** Fewest RS-rated stocks a group needs to be ranked, so a few hot stocks aren't a "group". Default 5. */
   minMembers: number;
-  /** Stocks listed per group: the leader plus its top competitors. Default 6. */
-  membersPerGroup: number;
+  /** Fewest 12-month RS Rating a leader can have. Default 80. */
+  leaderMinRsRating: number;
+  /** Furthest a leader can be below its 52-week high, in %. Default 25. */
+  leaderMaxBelowHighPct: number;
 }
 
 export const DEFAULT_INDUSTRY_GROUPS_CONFIG: IndustryGroupsConfig = {
   topGroups: 10,
   minMembers: 5,
-  membersPerGroup: 6,
+  leaderMinRsRating: 80,
+  leaderMaxBelowHighPct: 25,
 };
+
+/**
+ * Weights of a stock's RS readings in its strength score. The latest quarter
+ * counts most; the latest month counts least, as it mostly picks up a leader's
+ * normal pullbacks. They sum to 1.
+ */
+const STRENGTH_MIX = { rs1m: 0.1, rs3m: 0.4, rs6m: 0.3, rsRating: 0.2 } as const;
 
 export interface IndustryGroupMember {
   symbol: string;
@@ -34,6 +45,16 @@ export interface IndustryGroupMember {
   rs1m: number | null;
   /** 3-month performance as a percentile (1–99) of the tracked universe's; null without the history. */
   rs3m: number | null;
+  /** 6-month performance as a percentile (1–99) of the tracked universe's; null without the history. */
+  rs6m: number | null;
+  /** 12-month RS Rating (1–99), weighted to recent quarters as on the Breakout page; null without the history. */
+  rsRating: number | null;
+  /**
+   * Weighted blend of the RS readings (`STRENGTH_MIX`) that members are ordered
+   * and the leader picked by; null without 3 months of history. Readings
+   * missing for a young stock are left out and the rest reweighted.
+   */
+  strength: number | null;
   /** % price change over 1 and 3 months; null without enough history. */
   perf1m: number | null;
   perf3m: number | null;
@@ -65,7 +86,9 @@ export interface IndustryGroup {
   perf3m: number | null;
   aboveSma50: number;
   stage2: number;
-  /** Strongest first by short-term RS — the first is the group leader. At most `membersPerGroup`. */
+  /** The group leader's symbol, or null when no stock qualifies (see `pickLeader`). */
+  leader: string | null;
+  /** Every member: the leader first (when there is one), then the rest strongest first by short-term RS. */
   members: IndustryGroupMember[];
 }
 
@@ -91,9 +114,41 @@ function shortTermRs(m: { rs1m: number | null; rs3m: number | null }): number | 
   return m.rs1m === null || m.rs3m === null ? null : (m.rs1m + m.rs3m) / 2;
 }
 
-/** Strongest short-term RS first; unrated stocks last, then by 3-month performance. */
+/** A stock's strength score (see `IndustryGroupMember.strength`). */
+function strengthScore(readings: Pick<IndustryGroupMember, keyof typeof STRENGTH_MIX>): number | null {
+  if (readings.rs1m === null || readings.rs3m === null) return null;
+  let total = 0;
+  let weight = 0;
+  for (const key of Object.keys(STRENGTH_MIX) as (keyof typeof STRENGTH_MIX)[]) {
+    const value = readings[key];
+    if (value === null) continue;
+    total += STRENGTH_MIX[key] * value;
+    weight += STRENGTH_MIX[key];
+  }
+  return total / weight;
+}
+
+/** Strongest first; unrated stocks last, then by 3-month performance. */
 function byStrength(a: IndustryGroupMember, b: IndustryGroupMember): number {
-  return (shortTermRs(b) ?? -1) - (shortTermRs(a) ?? -1) || (b.perf3m ?? -Infinity) - (a.perf3m ?? -Infinity);
+  return (b.strength ?? -1) - (a.strength ?? -1) || (b.perf3m ?? -Infinity) - (a.perf3m ?? -Infinity);
+}
+
+/**
+ * The strongest of `members` (sorted strongest first) that is in a Stage 2
+ * uptrend, near its 52-week high and has a strong 12-month RS Rating; null
+ * when none qualifies.
+ */
+function pickLeader(members: IndustryGroupMember[], config: IndustryGroupsConfig): IndustryGroupMember | null {
+  return (
+    members.find(
+      (m) =>
+        m.strength !== null &&
+        m.stage2 &&
+        m.rsRating !== null &&
+        m.rsRating >= config.leaderMinRsRating &&
+        -m.pctFromHigh <= config.leaderMaxBelowHighPct
+    ) ?? null
+  );
 }
 
 export interface GroupProfile {
@@ -115,7 +170,7 @@ function mostCommon(values: string[]): string {
  * Ranks industry groups (sub-sectors) by their stocks' short-term relative
  * strength — the average of each stock's 1-month and 3-month performance
  * percentile across the universe — and lists each of the strongest groups'
- * leader and top competitors. A stock with a custom group is ranked in that
+ * leader (see `pickLeader`) and the rest of its stocks. A stock with a custom group is ranked in that
  * group instead of its industry. Percentiles rank every history passed, so pass
  * the whole universe, not just one group.
  */
@@ -130,7 +185,8 @@ export function rankIndustryGroups(
     percentileRatings(withBars.map((h) => ({ symbol: h.symbol, score: pctChange(h.bars, lookback) ?? NaN })));
   const rs1m = scoresOver(MONTH_BARS);
   const rs3m = scoresOver(QUARTER_BARS);
-  // Only for the breakout screen, so setups match the Breakout page.
+  const rs6m = scoresOver(HALF_YEAR_BARS);
+  // Also used by the breakout screen, so setups match the Breakout page.
   const yearRatings = rsRatings(withBars);
 
   const byGroup = new Map<string, { custom: boolean; sectors: string[]; histories: SymbolHistory[] }>();
@@ -167,7 +223,7 @@ export function rankIndustryGroups(
   // Only the top groups' stocks are screened in full.
   const groups = ranked.slice(0, config.topGroups).map((g, i): IndustryGroup => {
     const members = g.histories
-      .map((history): IndustryGroupMember => {
+      .map((history) => {
         const { bars, symbol } = history;
         const end = bars.length - 1;
         const close = bars[end].close;
@@ -176,12 +232,18 @@ export function rankIndustryGroups(
         const name = profiles[symbol]?.name ?? "";
         const rsRating = yearRatings.get(symbol) ?? null;
         const setup = runBreakoutScreen(history, DEFAULT_BREAKOUT_CONFIG, name, { rsRating, benchmarkBars });
-        return {
+        const readings = {
+          rs1m: rs1m.get(symbol) ?? null,
+          rs3m: rs3m.get(symbol) ?? null,
+          rs6m: rs6m.get(symbol) ?? null,
+          rsRating,
+        };
+        const member: IndustryGroupMember = {
           symbol,
           name,
           close,
-          rs1m: rs1m.get(symbol) ?? null,
-          rs3m: rs3m.get(symbol) ?? null,
+          ...readings,
+          strength: strengthScore(readings),
           perf1m: pctChange(bars, MONTH_BARS),
           perf3m: pctChange(bars, QUARTER_BARS),
           pctFromHigh: ((close - yearHigh) / yearHigh) * 100,
@@ -189,8 +251,11 @@ export function rankIndustryGroups(
           stage2: passesTrendTemplate(bars, end, rsRating, DEFAULT_BREAKOUT_CONFIG.trendTemplate),
           setup: setup?.state ?? null,
         };
+        return member;
       })
       .sort(byStrength);
+    const leader = pickLeader(members, config);
+    const ordered = leader ? [leader, ...members.filter((m) => m !== leader)] : members;
 
     return {
       rank: i + 1,
@@ -205,7 +270,8 @@ export function rankIndustryGroups(
       perf3m: mean(members.map((m) => m.perf3m)),
       aboveSma50: members.filter((m) => m.aboveSma50).length,
       stage2: members.filter((m) => m.stage2).length,
-      members: members.slice(0, config.membersPerGroup),
+      leader: leader?.symbol ?? null,
+      members: ordered,
     };
   });
 

@@ -3,13 +3,14 @@ import { YahooMarketDataProvider } from "./data/yahooProvider";
 import { getQuoteName, getStockFundamentals, getTickerProfile } from "./data/yahooFinancials";
 import { getCompanyNews } from "./data/companyNews";
 import { NextEarnings, fetchNextEarnings, marketSession, upcomingEarnings } from "./data/earningsCalendar";
-import { BreakoutContext, runBreakoutScreen, scanBreakoutScreen, DEFAULT_BREAKOUT_CONFIG } from "./screens/breakoutScreen";
+import { BreakoutContext, analyzePattern, runBreakoutScreen, scanBreakoutScreen, DEFAULT_BREAKOUT_CONFIG } from "./screens/breakoutScreen";
 import { runSectorRotationScreen, SECTOR_ETFS } from "./screens/sectorRotationScreen";
 import { BENCHMARK_SYMBOL } from "./universe";
 import { sma } from "./indicators/movingAverage";
 import { resampleBars, Timeframe } from "./indicators/resample";
 import { rsRatings } from "./indicators/relativeStrength";
 import { weinsteinStage } from "./indicators/weinsteinStage";
+import { overheadSupply } from "./indicators/overheadSupply";
 import {
   BreakoutScanResponse,
   EarningsResponse,
@@ -497,7 +498,9 @@ app.get("/api/stock/:symbol", requireAuth, async (req, res) => {
     const scanned = getCached("breakout")?.find((h) => h.symbol === symbol && h.bars.length > 0);
     const screenHistory = scanned ? toMajorUnits(scanned, currency) : trimToCalendarDays(history, LOOKBACK_CALENDAR_DAYS);
     const contextFor = await loadBreakoutContext();
-    const screenResult = runBreakoutScreen(screenHistory, DEFAULT_BREAKOUT_CONFIG, name, contextFor(symbol));
+    const context = contextFor(symbol);
+    const screenResult = runBreakoutScreen(screenHistory, DEFAULT_BREAKOUT_CONFIG, name, context);
+    const pattern = analyzePattern(screenHistory, DEFAULT_BREAKOUT_CONFIG, context);
     const [fundamentals, news] = await Promise.all([
       getStockFundamentals(symbol).catch((err) => {
         console.error(`Fundamentals fetch failed for ${symbol}:`, err.message);
@@ -517,7 +520,9 @@ app.get("/api/stock/:symbol", requireAuth, async (req, res) => {
       sma150Series: buildSmaSeries(history.bars, 150, visibleCount),
       sma200Series: buildSmaSeries(history.bars, 200, visibleCount),
       details: screenResult?.details ?? null,
+      pattern,
       stage: weinsteinStage(history.bars),
+      overheadSupply: overheadSupply(history.bars),
       financials: fundamentals.financials,
       epsHistory: fundamentals.epsHistory,
       profile: fundamentals.profile,

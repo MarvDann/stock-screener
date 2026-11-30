@@ -7,6 +7,9 @@ import { useQueryParam } from "../composables/useQueryParam";
 import PriceChart, { type PriceStyle } from "../components/PriceChart.vue";
 import EpsChart from "../components/EpsChart.vue";
 import WatchlistMenu from "../components/WatchlistMenu.vue";
+import PatternBadges from "../components/PatternBadges.vue";
+import SymbolPicker from "../components/SymbolPicker.vue";
+import { loadSymbolSuggestions, type SymbolSuggestion } from "../utils/symbolSuggestions";
 import { SMA_COLORS, SMA_LINE_OPACITY, withAlpha } from "../utils/chartTheme";
 import {
   formatAbbreviatedCurrency,
@@ -166,13 +169,33 @@ const chart = computed(() => {
   return { bars: source.bars, lines };
 });
 
+/** The overhead supply warning's tooltip: where the fall ran, and why it matters. */
+const supplyTooltip = computed(() => {
+  const s = data.value?.overheadSupply;
+  if (!s) return "";
+  const month = (iso: string) => new Date(iso).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
+  const price = (n: number) => formatPrice(n, data.value?.currency ?? null);
+  return [
+    `Fell ${Math.round(s.fallPct)}% from ${price(s.high)} (${month(s.highDate)}) to ${price(s.low)} (${month(s.lowDate)}).`,
+    `${Math.round(s.volumeAbovePct)}% of the last 2 years' trading happened above today's price, and the low is less than a year old.`,
+    "People who bought on the way down may sell into rallies.",
+  ].join("\n");
+});
+
+/** Pattern badges show when there's a pattern to point out, or the stock is in a Stage 2 uptrend. */
+const patternAnalysis = computed(() => {
+  const analysis = data.value?.pattern;
+  if (!analysis) return null;
+  return analysis.base?.pattern || data.value?.stage?.stage === 2 ? analysis : null;
+});
+
 /** Latest close — from the screen when the stock qualifies, otherwise the last bar. */
 const lastClose = computed(() => data.value?.details?.close ?? data.value?.bars.at(-1)?.close ?? null);
 
 /** One-line plain explanation of each Weinstein stage, for the badge's tooltip. */
 const STAGE_MEANINGS: Record<WeinsteinStage["stage"], string> = {
   1: "Basing: the 30-week average has flattened after a decline and price is moving sideways around it.",
-  2: "Advancing: price is above a rising 30-week average.",
+  2: "Advancing: price is above a rising 30-week average, the 200-day average is higher than 2 months ago, and price is at least 30% above its 52-week low.",
   3: "Topping: the 30-week average has flattened after an advance and price is moving sideways around it.",
   4: "Declining: price is below a falling 30-week average.",
 };
@@ -183,7 +206,14 @@ const stageTooltip = computed(() => {
   const weeks = `${s.weeks} week${s.weeks === 1 ? "" : "s"}`;
   const side = `${Math.abs(s.pctFromMa).toFixed(1)}% ${s.pctFromMa >= 0 ? "above" : "below"}`;
   const slope = `${s.maSlopePct >= 0 ? "up" : "down"} ${Math.abs(s.maSlopePct).toFixed(1)}%`;
-  return `Weinstein Stage ${s.stage} — ${STAGE_MEANINGS[s.stage]}\nIn this stage for ${weeks}. Price is ${side} the 30-week average, which is ${slope} over 5 weeks.`;
+  const summary = `Weinstein Stage ${s.stage} — ${STAGE_MEANINGS[s.stage]}\nIn this stage for ${weeks}. Price is ${side} the 30-week average, which is ${slope} over 5 weeks.`;
+  if (!s.stage3Forming) return summary;
+  return [
+    summary,
+    "",
+    `Stage 3 forming: no new high for ${s.weeksSinceHigh} weeks, the latest rally peaked lower than the one before, and price is below its 50-day average.`,
+    "The 30-week average reacts slowly, so it may not flatten into Stage 3 for weeks yet.",
+  ].join("\n");
 });
 
 /** Business summaries longer than this start collapsed. */
@@ -234,6 +264,18 @@ const backTarget = (() => {
   return { title: "Home", inHistory: false };
 })();
 
+/** Every tracked ticker and ETF, for the search box's suggestions. */
+const suggestions = ref<SymbolSuggestion[]>([]);
+
+/**
+ * Opens another stock in place of this one, keeping the chart settings.
+ * It replaces this page in history, so Back still returns to where you came from.
+ */
+function openStock(next: string) {
+  if (next === symbol) return;
+  router.replace({ path: `/stock/${encodeURIComponent(next)}`, query: route.query });
+}
+
 function back() {
   if (backTarget.inHistory) router.back();
   else router.push("/");
@@ -241,6 +283,7 @@ function back() {
 
 onMounted(() => {
   load();
+  loadSymbolSuggestions().then((s) => (suggestions.value = s));
   loadChart(timeframe.value);
 });
 </script>
@@ -255,11 +298,14 @@ onMounted(() => {
         <span
           v-if="data?.stage"
           class="stage-badge"
-          :class="`stage-${data.stage.stage}`"
+          :class="data.stage.stage3Forming ? 'stage-forming' : `stage-${data.stage.stage}`"
           :title="stageTooltip"
           data-testid="stage-badge"
         >
-          Stage {{ data.stage.stage }} · {{ data.stage.label }}
+          Stage {{ data.stage.stage }} · {{ data.stage.stage3Forming ? "Stage 3 forming" : data.stage.label }}
+        </span>
+        <span v-if="data?.overheadSupply" class="supply-badge" :title="supplyTooltip" data-testid="supply-badge">
+          Overhead supply
         </span>
       </div>
       <span v-if="data && lastClose != null" class="price">{{ formatPrice(lastClose, data.currency) }}</span>
@@ -275,6 +321,8 @@ onMounted(() => {
     </div>
 
     <template v-if="data">
+      <PatternBadges v-if="patternAnalysis" :analysis="patternAnalysis" :currency="data.currency" />
+
       <div class="chart-toolbar">
         <div class="timeframes" role="group" aria-label="Chart timeframe">
           <button
@@ -308,6 +356,15 @@ onMounted(() => {
               <path d="M5 1.5v13M5 5.5h3M11 3v10M11 10h3" stroke="currentColor" stroke-width="1.5" fill="none" />
             </svg>
           </button>
+        </div>
+        <div class="toolbar-search">
+          <SymbolPicker
+            :options="suggestions"
+            :exclude="[symbol]"
+            label="Open another stock"
+            placeholder="Search stocks and ETFs…"
+            @pick="openStock"
+          />
         </div>
       </div>
 
@@ -507,10 +564,25 @@ onMounted(() => {
   background: var(--surface);
   cursor: help;
 }
+.supply-badge {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  border-radius: 999px;
+  padding: 2px 9px;
+  color: var(--negative);
+  background: var(--negative-soft);
+  cursor: help;
+}
 .stage-badge.stage-2 {
   color: var(--positive);
   background: var(--positive-soft);
   border-color: transparent;
+}
+.stage-badge.stage-forming {
+  color: var(--warning-text);
+  background: var(--warning-bg);
+  border-color: var(--warning-border);
 }
 .stage-badge.stage-4 {
   color: var(--negative);
@@ -532,8 +604,14 @@ onMounted(() => {
 .chart-toolbar {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin-bottom: 10px;
+}
+.toolbar-search {
+  margin-left: auto;
+  width: 260px;
+  max-width: 100%;
 }
 .timeframes {
   display: inline-flex;
