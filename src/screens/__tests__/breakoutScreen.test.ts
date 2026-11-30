@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { findBase, leftSideHigh, resistanceLevel, runBreakoutScreen, scanBreakoutScreen, DEFAULT_BREAKOUT_CONFIG } from "../breakoutScreen";
+import { analyzePattern, findBase, leftSideHigh, resistanceLevel, runBreakoutScreen, scanBreakoutScreen, DEFAULT_BREAKOUT_CONFIG } from "../breakoutScreen";
 import { makeBar } from "../../__tests__/helpers";
 import { DailyBar, SymbolHistory } from "../../types";
 
@@ -368,5 +368,53 @@ describe("scanBreakoutScreen", () => {
     const { triggered, approaching } = scanBreakoutScreen([{ symbol: "NEW", bars: path(40, [{ to: 60, bars: 40 }]) }]);
     expect(triggered).toHaveLength(0);
     expect(approaching).toHaveLength(0);
+  });
+});
+
+describe("analyzePattern", () => {
+  it("reports a qualifying base's pattern and every VCP trait as met", () => {
+    const a = analyzePattern(history(CUP_WITH_HANDLE));
+    expect(a?.trendTemplate).toBe(true);
+    expect(a?.base).toMatchObject({
+      pattern: "cup-handle",
+      hasPriorAdvance: true,
+      isContracting: true,
+      isFinalTight: true,
+      isFinalForming: false,
+      isVolumeDryingUp: true,
+      extended: false,
+    });
+    expect(a?.base?.contractions).toHaveLength(3);
+    expect(a?.base?.pctFromPivot).toBeLessThan(0);
+  });
+
+  it("still reports the traits of a base that breaks a rule, without a pattern", () => {
+    const legs = FLAT_BASE.map((leg, i) => (i === FLAT_BASE.length - 1 ? { ...leg, volume: 1_500_000 } : leg));
+    const a = analyzePattern(history(legs));
+    expect(a?.base).toMatchObject({ pattern: null, isVolumeDryingUp: false, isFinalTight: true, isContracting: true });
+  });
+
+  it("reports the base a stock just broke out of", () => {
+    const h = history(CUP_WITH_HANDLE);
+    h.bars.push(nextBar(h.bars, 99));
+    const a = analyzePattern(h);
+    expect(a?.base?.pattern).toBe("cup-handle");
+    expect(a?.base?.pctFromPivot).toBeGreaterThan(0);
+  });
+
+  it("tells a final pullback that's just started from a loose one", () => {
+    // A ~4% pullback only 3 days old: shallow enough, but too new to be tight.
+    const legs = [...UPTREND, { to: 90.5, bars: 12 }, { to: 98, bars: 12 }, { to: 94.5, bars: 3, volume: 500_000 }];
+    expect(analyzePattern(history(legs))?.base).toMatchObject({ pattern: null, isFinalTight: false, isFinalForming: true });
+    const loose = [...UPTREND, { to: 75, bars: 25 }, { to: 98, bars: 20 }, { to: 85, bars: 8, volume: 500_000 }];
+    expect(analyzePattern(history(loose))?.base).toMatchObject({ isFinalTight: false, isFinalForming: false });
+  });
+
+  it("has no base for a stock at new highs", () => {
+    expect(analyzePattern(history(UPTREND))).toEqual({ trendTemplate: true, base: null });
+  });
+
+  it("is null without any history", () => {
+    expect(analyzePattern({ symbol: "X", bars: [] })).toBeNull();
   });
 });

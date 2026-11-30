@@ -4,8 +4,6 @@ import {
   addToWatchlist,
   createWatchlist,
   deleteWatchlist,
-  fetchEtfs,
-  fetchTickers,
   fetchWatchlists,
   removeFromWatchlist,
   renameWatchlist,
@@ -15,6 +13,7 @@ import CandidateCard from "../components/CandidateCard.vue";
 import WarningsBanner from "../components/WarningsBanner.vue";
 import Pagination from "../components/Pagination.vue";
 import SymbolPicker from "../components/SymbolPicker.vue";
+import { loadSymbolSuggestions } from "../utils/symbolSuggestions";
 import { usePagination } from "../composables/usePagination";
 import { useQueryPage, useQueryParam } from "../composables/useQueryParam";
 import { useStockCards } from "../composables/useStockCards";
@@ -107,13 +106,8 @@ async function load() {
   }
 }
 
-/** Suggestions are a convenience, so a failure here is ignored — the server still validates. */
 async function loadSuggestions() {
-  const [tickers, etfs] = await Promise.allSettled([fetchTickers(), fetchEtfs()]);
-  const all = new Map<string, string>();
-  if (tickers.status === "fulfilled") for (const t of tickers.value) all.set(t.symbol, t.name);
-  if (etfs.status === "fulfilled") for (const e of etfs.value.etfs) if (!all.has(e.symbol)) all.set(e.symbol, e.name);
-  suggestions.value = [...all].map(([symbol, name]) => ({ symbol, name })).sort((a, b) => a.symbol.localeCompare(b.symbol));
+  suggestions.value = await loadSymbolSuggestions();
 }
 
 async function startCreate() {

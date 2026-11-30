@@ -1,6 +1,6 @@
 import { DailyBar } from "../types";
 import { resampleBars } from "./resample";
-import { sma } from "./movingAverage";
+import { lowestLow, sma } from "./movingAverage";
 
 /**
  * Stan Weinstein's four stages, read off the weekly chart against the
@@ -30,6 +30,12 @@ const MA_WEEKS = 30;
 const SLOPE_WEEKS = 5;
 /** A move in the SMA smaller than this, over SLOPE_WEEKS, counts as flat. */
 const FLAT_SLOPE_PCT = 1;
+/** Stage 2 also needs the daily 200-day SMA above where it was this many trading days (~2 months) ago. */
+const LONG_MA_DAYS = 200;
+const LONG_MA_LOOKBACK_DAYS = 42;
+/** Stage 2 also needs the close at least this % above the 52-week low. */
+const MIN_ABOVE_YEAR_LOW_PCT = 30;
+const YEAR_DAYS = 252;
 
 const LABELS: Record<WeinsteinStageNumber, WeinsteinStage["label"]> = {
   1: "Basing",
@@ -47,8 +53,15 @@ type Slope = "rising" | "falling" | "flat";
  *  - price on the "wrong" side of a sloping SMA (a pullback in an advance, a
  *    rally in a decline) keeps the previous week's stage.
  * Before any clear trend, the SMA's direction since the start of the data decides.
+ *
+ * Stage 2 also needs the long-term checks: `longTermOk[i]` false (see
+ * `longTermChecksByWeek`) turns week i's stage 2 into a base (1) after a
+ * decline or a top (3) after an advance.
  */
-function weeklyStages(weekly: DailyBar[]): { stage: WeinsteinStageNumber; ma: number; slopePct: number }[] {
+function weeklyStages(
+  weekly: DailyBar[],
+  longTermOk: boolean[]
+): { stage: WeinsteinStageNumber; ma: number; slopePct: number }[] {
   const stages: { stage: WeinsteinStageNumber; ma: number; slopePct: number }[] = [];
   const firstIndex = MA_WEEKS - 1 + SLOPE_WEEKS;
   const startMa = sma(weekly, MA_WEEKS, firstIndex - SLOPE_WEEKS);
@@ -62,23 +75,41 @@ function weeklyStages(weekly: DailyBar[]): { stage: WeinsteinStageNumber; ma: nu
     const close = weekly[i].close;
     const previous = stages.at(-1)?.stage;
     let stage: WeinsteinStageNumber;
-    if (slope === "rising" && close > ma) {
-      stage = 2;
-      lastTrend = "up";
-    } else if (slope === "falling" && close < ma) {
-      stage = 4;
-      lastTrend = "down";
-    } else if (slope === "flat") {
-      const cameFrom = lastTrend ?? (ma >= startMa ? "up" : "down");
-      stage = cameFrom === "up" ? 3 : 1;
-    } else if (previous) {
-      stage = previous;
-    } else {
-      stage = slope === "rising" ? 2 : 4;
-    }
+    if (slope === "rising" && close > ma) stage = 2;
+    else if (slope === "falling" && close < ma) stage = 4;
+    else if (slope === "flat") stage = (lastTrend ?? (ma >= startMa ? "up" : "down")) === "up" ? 3 : 1;
+    else if (previous) stage = previous;
+    else stage = slope === "rising" ? 2 : 4;
+    // Without the long-term checks, what would be an advance is still a base or a top.
+    if (stage === 2 && !longTermOk[i]) stage = previous === 2 || previous === 3 ? 3 : 1;
+    if (stage === 2) lastTrend = "up";
+    else if (stage === 4) lastTrend = "down";
     stages.push({ stage, ma, slopePct });
   }
   return stages;
+}
+
+/**
+ * For each week, whether on its last trading day the stock passes the
+ * long-term checks stage 2 needs:
+ *  - the daily 200-day SMA is above where it was ~2 months earlier (passes
+ *    without enough history to tell);
+ *  - the close is at least 30% above the 52-week low.
+ */
+function longTermChecksByWeek(daily: DailyBar[], weekly: DailyBar[]): boolean[] {
+  const result: boolean[] = [];
+  let d = 0;
+  for (let w = 0; w < weekly.length; w++) {
+    // Weekly bars are dated by their first trading day: the week ends the day before the next one starts.
+    const nextStart = weekly[w + 1]?.date.getTime() ?? Infinity;
+    while (d + 1 < daily.length && daily[d + 1].date.getTime() < nextStart) d++;
+    const now = sma(daily, LONG_MA_DAYS, d);
+    const before = sma(daily, LONG_MA_DAYS, d - LONG_MA_LOOKBACK_DAYS);
+    const smaRising = isNaN(now) || isNaN(before) || now > before;
+    const offYearLow = daily[d].close >= lowestLow(daily, YEAR_DAYS, d) * (1 + MIN_ABOVE_YEAR_LOW_PCT / 100);
+    result.push(smaRising && offYearLow);
+  }
+  return result;
 }
 
 /**
@@ -88,7 +119,7 @@ function weeklyStages(weekly: DailyBar[]): { stage: WeinsteinStageNumber; ma: nu
  */
 export function weinsteinStage(dailyBars: DailyBar[]): WeinsteinStage | null {
   const weekly = resampleBars(dailyBars, "weekly");
-  const stages = weeklyStages(weekly);
+  const stages = weeklyStages(weekly, longTermChecksByWeek(dailyBars, weekly));
   const latest = stages.at(-1);
   if (!latest) return null;
   let weeks = 0;

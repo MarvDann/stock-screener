@@ -2,6 +2,7 @@ import type { Breadth, GroupStats, Mover } from "./screens/marketOverview";
 import type { VolatilitySummary } from "./screens/volatility";
 import type { IndustryGroup, IndustryGroupMember } from "./screens/industryGroups";
 import type { WeinsteinStage } from "./indicators/weinsteinStage";
+import type { OverheadSupply } from "./indicators/overheadSupply";
 
 /**
  * A single day's OHLCV bar.
@@ -56,6 +57,42 @@ export interface TickerProfile {
 
 /** The kind of base a breakout comes out of. */
 export type BasePattern = "flat-base" | "heartbeat" | "cup-handle" | "low-cheat";
+
+/**
+ * A stock's VCP traits for the detail page, whether or not it qualifies
+ * for the breakout screen.
+ */
+export interface PatternAnalysis {
+  /** Passes Minervini's Trend Template (Stage 2 uptrend). */
+  trendTemplate: boolean;
+  /** The base the stock is in (or just broke out of); null when it isn't in one, e.g. at new highs. */
+  base: {
+    /** The pattern the base makes, or null when it breaks one of the rules. */
+    pattern: BasePattern | null;
+    /** High of the final contraction — the buy point. */
+    pivot: number;
+    /** (close - pivot) / pivot * 100. Negative while below the pivot. */
+    pctFromPivot: number;
+    /** More than 5% above the pivot — past the buy range. */
+    extended: boolean;
+    /** Left-side high to the base's low, in %. */
+    depthPct: number;
+    lengthWeeks: number;
+    /** Advance into the base's left-side high, in %. */
+    priorAdvancePct: number;
+    hasPriorAdvance: boolean;
+    /** Depth of each contraction in %, oldest first. */
+    contractions: number[];
+    /** 2 to 6 contractions, each shallower than the one before. */
+    isContracting: boolean;
+    /** Final contraction in single digits. */
+    isFinalTight: boolean;
+    /** Final contraction shallow enough, but less than a week old. */
+    isFinalForming: boolean;
+    /** Volume lighter in the final contraction than before it. */
+    isVolumeDryingUp: boolean;
+  } | null;
+}
 
 /**
  * Result of running the breakout screen against one symbol.
@@ -175,6 +212,10 @@ export interface StockDetailResponse {
   sma150Series: number[];
   sma200Series: number[];
   details: BreakoutScreenResult["details"] | null;
+  /** VCP traits of the stock's base; null without any history. */
+  pattern: PatternAnalysis | null;
+  /** Heavy overhead supply from a recent deep fall; null when there's none. */
+  overheadSupply: OverheadSupply | null;
   /** Stan Weinstein stage from the weekly chart and 30-week SMA; null without ~35 weeks of history. */
   stage: WeinsteinStage | null;
   financials: StockFinancials | null;

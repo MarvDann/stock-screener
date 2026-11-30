@@ -66,4 +66,21 @@ describe("weinsteinStage", () => {
     ];
     expect(weinsteinStage(dailyFromWeeklyCloses(closes))!.stage).toBe(2);
   });
+
+  it("holds a sharp rally out of a decline in stage 1 until the 200-day SMA turns up", () => {
+    // A rising 30-week average with price above it, but the 200-day SMA still below its level 2 months ago.
+    const closes = [...range(60, (i) => 300 - i * 2), ...range(12, (i) => 182 + i * 8)];
+    const result = weinsteinStage(dailyFromWeeklyCloses(closes))!;
+    expect(result.maSlopePct).toBeGreaterThan(1);
+    expect(result.pctFromMa).toBeGreaterThan(0);
+    expect(result.stage).toBe(1);
+  });
+
+  it("holds a slow climb out of stage 2 until price is 30% above its 52-week low", () => {
+    // A rising 30-week average with price above it, but only ~21% above the 52-week low.
+    const result = weinsteinStage(dailyFromWeeklyCloses(range(60, (i) => 100 + i * 0.4)))!;
+    expect(result.maSlopePct).toBeGreaterThan(1);
+    expect(result.pctFromMa).toBeGreaterThan(0);
+    expect(result.stage).toBe(1);
+  });
 });

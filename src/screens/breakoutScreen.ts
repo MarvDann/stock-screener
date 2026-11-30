@@ -1,4 +1,4 @@
-import { BasePattern, BreakoutScreenResult, DailyBar, SymbolHistory } from "../types";
+import { BasePattern, BreakoutScreenResult, DailyBar, PatternAnalysis, SymbolHistory } from "../types";
 import { lowestLow, sma } from "../indicators/movingAverage";
 import { averageVolume, volumeRatio } from "../indicators/volatility";
 import { Contraction, findContractions } from "../indicators/swings";
@@ -114,6 +114,22 @@ export interface Base {
   contractions: Contraction[];
 }
 
+/** What `measureBase` finds about a base, valid pattern or not. */
+export interface BaseMeasure extends Omit<Base, "pattern"> {
+  pattern: BasePattern | null;
+  priorAdvancePct: number;
+  /** Prior advance into the base of at least `minPriorAdvancePct`. */
+  hasPriorAdvance: boolean;
+  /** 2 to `maxContractions` contractions, each inside the one before. */
+  isContracting: boolean;
+  /** Final contraction in single digits, and long enough not to be a stock still running up. */
+  isFinalTight: boolean;
+  /** Final contraction shallow enough, but too new to call tight yet. */
+  isFinalForming: boolean;
+  /** Volume in the final contraction no higher than before it. */
+  isVolumeDryingUp: boolean;
+}
+
 /** Times the close crossed the 50-day SMA (either direction) between `start` and `end`. */
 function countSmaCrosses(bars: DailyBar[], start: number, end: number): number {
   let crosses = 0;
@@ -209,6 +225,18 @@ function isProgressive(contractions: Contraction[], config: BreakoutScreenConfig
  *   below that — lower, middle or upper third — is a "low-cheat".
  */
 export function findBase(bars: DailyBar[], config: BreakoutScreenConfig, end: number): Base | null {
+  const m = measureBase(bars, config, end);
+  return m?.pattern ? toBase(m, m.pattern) : null;
+}
+
+/**
+ * Everything `findBase` measures about the base the stock is in as of
+ * `end`, whether or not it meets the rules — so a page can show which of
+ * a VCP's traits a stock has. `pattern` is what `findBase` would find, or
+ * null. Null when there's no base at all: the stock is at a new high, the
+ * base is shorter than a flat base, or there's no history before it.
+ */
+export function measureBase(bars: DailyBar[], config: BreakoutScreenConfig, end: number): BaseMeasure | null {
   let start = Math.max(0, end - config.maxBaseBars + 1);
   for (let i = start + 1; i <= end; i++) if (bars[i].high > bars[start].high) start = i;
   const lengthBars = end - start + 1;
@@ -216,7 +244,7 @@ export function findBase(bars: DailyBar[], config: BreakoutScreenConfig, end: nu
 
   const leftHigh = leftSideHigh(bars, config, start, end);
   const priorLow = lowestLow(bars, config.priorAdvanceLookback, start - 1);
-  if ((leftHigh / priorLow - 1) * 100 < config.minPriorAdvancePct) return null;
+  const priorAdvancePct = (leftHigh / priorLow - 1) * 100;
 
   const baseLow = lowestLow(bars, lengthBars, end);
   const depthPct = ((leftHigh - baseLow) / leftHigh) * 100;
@@ -235,28 +263,55 @@ export function findBase(bars: DailyBar[], config: BreakoutScreenConfig, end: nu
   const pullbackEnd = Math.min(end, Math.max(final.lowIndex, final.highIndex + config.minFinalContractionBars - 1));
   const finalVolume = averageVolume(bars, pullbackEnd - final.highIndex + 1, pullbackEnd);
   const priorVolume = averageVolume(bars, config.volumeAvgPeriod, final.highIndex - 1);
-  const isTight =
-    final.depthPct < config.maxFinalContractionPct &&
-    finalBars >= config.minFinalContractionBars &&
-    finalVolume <= priorVolume * config.maxFinalVolumeRatio;
-  if (!isTight) return null;
 
-  const base = { pivot, startIndex: start, lengthBars, depthPct, contractions: [...contractions.slice(0, -1), final] };
+  const measure: BaseMeasure = {
+    pattern: null,
+    pivot,
+    startIndex: start,
+    lengthBars,
+    depthPct,
+    priorAdvancePct,
+    hasPriorAdvance: priorAdvancePct >= config.minPriorAdvancePct,
+    contractions: [...contractions.slice(0, -1), final],
+    isContracting: isProgressive(contractions, config),
+    isFinalTight: final.depthPct < config.maxFinalContractionPct && finalBars >= config.minFinalContractionBars,
+    isFinalForming: final.depthPct < config.maxFinalContractionPct && finalBars < config.minFinalContractionBars,
+    isVolumeDryingUp: finalVolume <= priorVolume * config.maxFinalVolumeRatio,
+  };
+  return { ...measure, pattern: classifyBase(bars, config, measure, leftHigh, baseLow) };
+}
 
-  if (depthPct <= config.maxFlatBaseDepthPct) {
-    if (isHeartbeat(bars, config, start, end)) return { ...base, pattern: "heartbeat" };
-    return isProgressive(contractions, config) ? { ...base, pattern: "flat-base" } : null;
+/** The pattern a measured base makes, or null if it breaks one of the rules. */
+function classifyBase(
+  bars: DailyBar[],
+  config: BreakoutScreenConfig,
+  m: BaseMeasure,
+  leftHigh: number,
+  baseLow: number
+): BasePattern | null {
+  if (!m.hasPriorAdvance || !m.isFinalTight || !m.isVolumeDryingUp) return null;
+  const end = m.startIndex + m.lengthBars - 1;
+  const final = m.contractions[m.contractions.length - 1];
+
+  if (m.depthPct <= config.maxFlatBaseDepthPct) {
+    if (isHeartbeat(bars, config, m.startIndex, end)) return "heartbeat";
+    return m.isContracting ? "flat-base" : null;
   }
 
-  if (depthPct > config.maxCupDepthPct || lengthBars < config.minCupBars) return null;
-  if (!isProgressive(contractions, config)) return null;
+  if (m.depthPct > config.maxCupDepthPct || m.lengthBars < config.minCupBars) return null;
+  if (!m.isContracting) return null;
 
-  if (final.high < leftHigh * (1 - config.maxHandleBelowHighPct / 100)) return { ...base, pattern: "low-cheat" };
+  if (final.high < leftHigh * (1 - config.maxHandleBelowHighPct / 100)) return "low-cheat";
   const isHandle =
-    depthPct <= config.maxCupHandleDepthPct &&
+    m.depthPct <= config.maxCupHandleDepthPct &&
     final.low >= (leftHigh + baseLow) / 2 &&
     final.depthPct <= config.maxHandleDepthPct;
-  return isHandle ? { ...base, pattern: "cup-handle" } : null;
+  return isHandle ? "cup-handle" : null;
+}
+
+function toBase(m: BaseMeasure, pattern: BasePattern): Base {
+  const { pivot, startIndex, lengthBars, depthPct, contractions } = m;
+  return { pattern, pivot, startIndex, lengthBars, depthPct, contractions };
 }
 
 /**
@@ -327,6 +382,46 @@ export function runBreakoutScreen(
       daysSinceBreakout: isTriggered ? end - breakout.dayIndex : null,
       rsRating,
       rsLineNewHigh: line ? isRsLineAtNewHigh(line) : null,
+    },
+  };
+}
+
+/**
+ * The VCP traits of the stock's current base, for the detail page —
+ * reported whether or not the stock qualifies for the screen. Just after a
+ * breakout it's the base the stock broke out of, as in the screen; that
+ * base is null when the stock isn't in one (e.g. at new highs).
+ */
+export function analyzePattern(
+  history: SymbolHistory,
+  config: BreakoutScreenConfig = DEFAULT_BREAKOUT_CONFIG,
+  context: BreakoutContext = {}
+): PatternAnalysis | null {
+  const { bars } = history;
+  const end = bars.length - 1;
+  if (end < 0) return null;
+  const trendTemplate = passesTrendTemplate(bars, end, context.rsRating ?? null, config.trendTemplate);
+  const breakout = findBreakout(bars, config, end);
+  const m = breakout ? measureBase(bars, config, breakout.dayIndex - 1) : measureBase(bars, config, end);
+  if (!m) return { trendTemplate, base: null };
+
+  const pctFromPivot = ((bars[end].close - m.pivot) / m.pivot) * 100;
+  return {
+    trendTemplate,
+    base: {
+      pattern: m.pattern,
+      pivot: m.pivot,
+      pctFromPivot,
+      extended: pctFromPivot > config.maxBuyRangePct,
+      depthPct: m.depthPct,
+      lengthWeeks: Math.round(m.lengthBars / 5),
+      priorAdvancePct: m.priorAdvancePct,
+      hasPriorAdvance: m.hasPriorAdvance,
+      contractions: m.contractions.map((c) => c.depthPct),
+      isContracting: m.isContracting,
+      isFinalTight: m.isFinalTight,
+      isFinalForming: m.isFinalForming,
+      isVolumeDryingUp: m.isVolumeDryingUp,
     },
   };
 }

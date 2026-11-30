@@ -116,6 +116,46 @@ export interface WeinsteinStage {
   pctFromMa: number;
 }
 
+/** A stock's VCP traits, whether or not it qualifies for the breakout screen. */
+export interface PatternAnalysis {
+  /** Passes Minervini's Trend Template (Stage 2 uptrend). */
+  trendTemplate: boolean;
+  /** The base the stock is in (or just broke out of); null when it isn't in one, e.g. at new highs. */
+  base: {
+    /** Null when the base breaks one of the rules. */
+    pattern: BasePattern | null;
+    pivot: number;
+    /** % from the pivot; negative while below it. */
+    pctFromPivot: number;
+    /** More than 5% above the pivot — past the buy range. */
+    extended: boolean;
+    depthPct: number;
+    lengthWeeks: number;
+    priorAdvancePct: number;
+    hasPriorAdvance: boolean;
+    /** Depth of each contraction in %, oldest first. */
+    contractions: number[];
+    isContracting: boolean;
+    isFinalTight: boolean;
+    /** Final contraction shallow enough, but less than a week old. */
+    isFinalForming: boolean;
+    isVolumeDryingUp: boolean;
+  } | null;
+}
+
+/** Heavy overhead supply: a fall of more than 25% from the ~2-year high, with its low under a year old. */
+export interface OverheadSupply {
+  high: number;
+  /** ISO timestamp */
+  highDate: string;
+  low: number;
+  /** ISO timestamp */
+  lowDate: string;
+  fallPct: number;
+  /** % of the last ~2 years' volume that traded above today's close (at least 10). */
+  volumeAbovePct: number;
+}
+
 export interface StockDetail {
   symbol: string;
   name: string;
@@ -126,8 +166,12 @@ export interface StockDetail {
   sma150Series: number[];
   sma200Series: number[];
   details: BreakoutDetails | null;
+  /** VCP traits of the stock's base; null without any history. */
+  pattern: PatternAnalysis | null;
   /** Null without ~35 weeks of history. */
   stage: WeinsteinStage | null;
+  /** Null when there's no heavy overhead supply. */
+  overheadSupply: OverheadSupply | null;
   financials: StockFinancials | null;
   /** EPS per quarter, oldest first, for the trailing 4 quarters */
   epsHistory: number[];

@@ -82,7 +82,8 @@ async function logout() {
       </div>
     </nav>
     <main class="content">
-      <RouterView />
+      <!-- Keyed by path so moving from one stock's page to another's loads it afresh. -->
+      <RouterView :key="$route.path" />
     </main>
   </div>
   <RouterView v-else />

@@ -10,9 +10,11 @@ const props = withDefaults(
     /** Symbols to leave out of the suggestions, e.g. ones already on the list. */
     exclude?: string[];
     placeholder?: string;
+    /** The input's accessible name. */
+    label?: string;
     disabled?: boolean;
   }>(),
-  { exclude: () => [], placeholder: "Search stocks and ETFs…", disabled: false }
+  { exclude: () => [], placeholder: "Search stocks and ETFs…", label: "Add a stock", disabled: false }
 );
 
 const emit = defineEmits<{ (e: "pick", symbol: string): void }>();
@@ -75,7 +77,7 @@ defineExpose({ focus: () => input.value?.focus() });
       type="search"
       class="picker-input"
       role="combobox"
-      aria-label="Add a stock"
+      :aria-label="props.label"
       aria-autocomplete="list"
       :aria-expanded="open && matches.length > 0"
       :placeholder="props.placeholder"

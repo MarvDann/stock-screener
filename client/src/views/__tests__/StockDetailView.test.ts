@@ -4,6 +4,8 @@ import { createRouter, createMemoryHistory, createWebHistory } from "vue-router"
 import StockDetailView from "../StockDetailView.vue";
 import EpsChart from "../../components/EpsChart.vue";
 import PriceChart from "../../components/PriceChart.vue";
+import PatternBadges from "../../components/PatternBadges.vue";
+import SymbolPicker from "../../components/SymbolPicker.vue";
 import type { StockDetail } from "../../types";
 
 const fetchStockDetail = vi.fn();
@@ -11,6 +13,8 @@ const fetchStockChart = vi.fn();
 vi.mock("../../api", () => ({
   fetchStockDetail: (...args: unknown[]) => fetchStockDetail(...args),
   fetchStockChart: (...args: unknown[]) => fetchStockChart(...args),
+  fetchTickers: () => Promise.resolve([{ symbol: "MSFT", name: "Microsoft", sector: null, industry: null }]),
+  fetchEtfs: () => Promise.resolve({ categories: [], etfs: [{ symbol: "SPY", name: "SPDR S&P 500", category: "US Market" }] }),
 }));
 
 function makeStockDetail(overrides: Partial<StockDetail> = {}): StockDetail {
@@ -38,7 +42,9 @@ function makeStockDetail(overrides: Partial<StockDetail> = {}): StockDetail {
       rsRating: 91,
       rsLineNewHigh: true,
     },
+    pattern: { trendTemplate: true, base: null },
     stage: { stage: 2, label: "Advancing", weeks: 14, ma30: 170, maSlopePct: 3.2, pctFromMa: 12.06 },
+    overheadSupply: null,
     financials: {
       grossMargin: 0.4235,
       operatingMargin: 0.301,
@@ -196,6 +202,78 @@ describe("StockDetailView financial cards", () => {
     expect(badge.classes()).toContain("stage-2");
     expect(badge.attributes("title")).toContain("In this stage for 14 weeks");
     expect(badge.attributes("title")).toContain("12.1% above the 30-week average, which is up 3.2% over 5 weeks");
+  });
+
+  describe("pattern badges", () => {
+    const base = {
+      pattern: null,
+      pivot: 187.68,
+      pctFromPivot: -2,
+      extended: false,
+      depthPct: 22,
+      lengthWeeks: 12,
+      priorAdvancePct: 40,
+      hasPriorAdvance: true,
+      contractions: [22, 9, 3],
+      isContracting: true,
+      isFinalTight: true,
+      isFinalForming: false,
+      isVolumeDryingUp: false,
+    };
+    const stage3 = { stage: 3 as const, label: "Topping" as const, weeks: 2, ma30: 170, maSlopePct: 0, pctFromMa: 1 };
+    const badges = (w: VueWrapper) => w.findComponent(PatternBadges);
+
+    it("shows above the chart for a stock in Stage 2, even without a pattern", async () => {
+      fetchStockDetail.mockResolvedValue(makeStockDetail({ pattern: { trendTemplate: true, base } }));
+      const wrapper = await mountView();
+      expect(badges(wrapper).exists()).toBe(true);
+      expect(badges(wrapper).props("analysis").base).toEqual(base);
+    });
+
+    it("shows for a stock with a pattern outside Stage 2", async () => {
+      const withPattern = { trendTemplate: false, base: { ...base, pattern: "flat-base" as const } };
+      fetchStockDetail.mockResolvedValue(makeStockDetail({ pattern: withPattern, stage: stage3 }));
+      expect(badges(await mountView()).exists()).toBe(true);
+    });
+
+    it("are hidden with neither a pattern nor Stage 2", async () => {
+      fetchStockDetail.mockResolvedValue(makeStockDetail({ pattern: { trendTemplate: false, base }, stage: stage3 }));
+      expect(badges(await mountView()).exists()).toBe(false);
+    });
+
+    it("are hidden without any analysis", async () => {
+      fetchStockDetail.mockResolvedValue(makeStockDetail({ pattern: null }));
+      expect(badges(await mountView()).exists()).toBe(false);
+    });
+  });
+
+  it("warns of overhead supply, explaining the fall in its tooltip", async () => {
+    fetchStockDetail.mockResolvedValue(
+      makeStockDetail({
+        overheadSupply: {
+          high: 37.74,
+          highDate: "2025-03-10T00:00:00.000Z",
+          low: 15.73,
+          lowDate: "2026-03-23T00:00:00.000Z",
+          fallPct: 58.3,
+          volumeAbovePct: 24.4,
+        },
+      })
+    );
+    const badge = (await mountView()).find('[data-testid="supply-badge"]');
+    expect(badge.text()).toBe("Overhead supply");
+    expect(badge.attributes("title")).toBe(
+      "Fell 58% from $37.74 (Mar 2025) to $15.73 (Mar 2026).\n" +
+        "24% of the last 2 years' trading happened above today's price, and the low is less than a year old.\n" +
+        "People who bought on the way down may sell into rallies."
+    );
+  });
+
+  it("has no overhead supply warning without any", async () => {
+    fetchStockDetail.mockResolvedValue(makeStockDetail());
+    const wrapper = await mountView();
+    expect(wrapper.find('[data-testid="stage-badge"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="supply-badge"]').exists()).toBe(false);
   });
 
   it("has no stage badge without enough history", async () => {
@@ -360,6 +438,23 @@ describe("StockDetailView back button", () => {
     await vi.waitFor(() =>
       expect(webRouter.currentRoute.value.fullPath).toBe("/sector-drilldown?sector=Technology&industry=Semiconductors")
     );
+  });
+
+  it("opens a searched stock in place, keeping the chart and where Back goes", async () => {
+    const webRouter = await makeWebRouter("/sector-drilldown?sector=Technology");
+    await webRouter.push("/stock/AAPL?chart=weekly");
+    const wrapper = await mountWith(webRouter);
+
+    const picker = wrapper.findComponent(SymbolPicker);
+    expect(picker.props("exclude")).toEqual(["AAPL"]);
+    expect(picker.props("options")).toEqual([
+      { symbol: "MSFT", name: "Microsoft" },
+      { symbol: "SPY", name: "SPDR S&P 500" },
+    ]);
+
+    picker.vm.$emit("pick", "MSFT");
+    await vi.waitFor(() => expect(webRouter.currentRoute.value.fullPath).toBe("/stock/MSFT?chart=weekly"));
+    expect(webRouter.options.history.state.back).toBe("/sector-drilldown?sector=Technology");
   });
 
   it("works for any titled page, e.g. ETFs", async () => {
